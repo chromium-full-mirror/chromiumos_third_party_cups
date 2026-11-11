@@ -577,8 +577,14 @@ cupsdDoSelect(long timeout)		/* I - Timeout in seconds */
       if (fdptr->read_cb && (pfd->revents & (POLLIN | POLLERR | POLLHUP)))
         (*(fdptr->read_cb))(fdptr->data);
 
+#  ifdef HAVE_EPOLL
+      if (fdptr->use > 1 && fdptr->write_cb &&
+          (pfd->revents & (POLLOUT | POLLERR | POLLHUP)) &&
+          !cupsArrayFind(cupsd_inactive_fds, fdptr))
+#  else
       if (fdptr->use > 1 && fdptr->write_cb &&
           (pfd->revents & (POLLOUT | POLLERR | POLLHUP)))
+#  endif /* HAVE_EPOLL */
         (*(fdptr->write_cb))(fdptr->data);
 
       release_fd(fdptr);
