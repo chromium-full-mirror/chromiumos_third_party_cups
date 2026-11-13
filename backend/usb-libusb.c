@@ -617,6 +617,13 @@ print_device(const char *uri,		/* I - Device URI */
     }
 
     pthread_mutex_unlock(&g.sidechannel_thread_mutex);
+
+   /*
+    * Join the side-channel thread so it cannot still be inside libusb when we
+    * libusb_close()/libusb_exit() below.
+    */
+
+    pthread_join(sidechannel_thread_id, NULL);
   }
 
  /*
@@ -670,6 +677,15 @@ print_device(const char *uri,		/* I - Device URI */
     }
 
     pthread_mutex_unlock(&g.read_thread_mutex);
+
+   /*
+    * Join the read thread so it cannot still be inside libusb_bulk_transfer()
+    * when we libusb_close()/libusb_exit() below.  A device that NAKs bulk-IN
+    * may keep us here for the remainder of the 60 s transfer timeout; that is
+    * preferable to freeing the handle out from under the worker.
+    */
+
+    pthread_join(read_thread_id, NULL);
   }
 
  /*
