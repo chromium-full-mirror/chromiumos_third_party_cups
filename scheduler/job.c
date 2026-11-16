@@ -1486,6 +1486,13 @@ cupsdDeleteJob(cupsd_job_t       *job,	/* I - Job */
   int	i;				/* Looping var */
 
 
+ /*
+  * Expire any subscriptions that reference this job so that
+  * cupsd_subscription_t::job does not dangle after free().
+  */
+
+  cupsdExpireSubscriptions(NULL, job);
+
   if (job->printer)
     finalize_job(job, 1);
 
