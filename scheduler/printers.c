@@ -5574,9 +5574,18 @@ add_resolution_mappings(
     ipp_t 	 *mapping = NULL; /* IPP to PPD resolution mapping */
     ppd_choice_t *choice;	  /* Current PPD choice */
 
+   /*
+    * Cap the VLA size: a PPD-supplied option can carry an effectively
+    * unbounded number of choices, and a C99 VLA sized from it is a
+    * stack-exhaustion / stack-clash primitive. 4096 distinct resolutions
+    * is far beyond any real device.
+    */
+    const int kMaxRes = 4096;
     int res_size = resolution->num_choices;
     if (res_size < 1)
       res_size = 1;
+    if (res_size > kMaxRes)
+      res_size = kMaxRes;
     int res_x[res_size];
     int res_y[res_size];
     int res_cnt = 0;
@@ -5590,6 +5599,8 @@ add_resolution_mappings(
 			choice->choice, printer_name);
 	continue;
       }
+      if (res_cnt >= res_size)
+        break;
       if (!mapping)
         mapping = ippNew();
       res_x[res_cnt] = res.resolution.xres;
