@@ -7293,12 +7293,17 @@ get_notifications(cupsd_client_t *con)	/* I - Client connection */
     else
       min_seq = 1;
 
+    _cupsRWLockRead(&sub->lock);
+
    /*
     * If we don't have any new events, nothing to do here...
     */
 
     if (min_seq > (sub->first_event_id + cupsArrayCount(sub->events)))
+    {
+      _cupsRWUnlock(&sub->lock);
       continue;
+    }
 
    /*
     * Otherwise copy all of the new events...
@@ -7317,6 +7322,8 @@ get_notifications(cupsd_client_t *con)	/* I - Client connection */
                  ((cupsd_event_t *)cupsArrayIndex(sub->events, j))->attrs, NULL,
         	 IPP_TAG_EVENT_NOTIFICATION, 0, NULL);
     }
+
+    _cupsRWUnlock(&sub->lock);
   }
 }
 
