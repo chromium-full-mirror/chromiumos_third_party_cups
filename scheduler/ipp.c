@@ -971,6 +971,7 @@ add_class(cupsd_client_t  *con,		/* I - Client connection */
     if (pclass->num_printers > 0)
     {
       free(pclass->printers);
+      pclass->printers     = NULL;
       pclass->num_printers = 0;
     }
 
@@ -7435,10 +7436,15 @@ get_ppd(cupsd_client_t  *con,		/* I - Client connection */
 
       if (i < dest->num_printers)
         dest = dest->printers[i];
-      else
+      else if (dest->num_printers > 0)
       {
 	send_ipp_status(con, IPP_STATUS_CUPS_SEE_OTHER, _("See remote printer."));
         ippAddString(con->response, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, dest->printers[0]->uri);
+        return;
+      }
+      else
+      {
+        send_ipp_status(con, IPP_STATUS_ERROR_NOT_FOUND, _("The PPD file \"%s\" could not be found."), ippGetString(uri, 0, NULL));
         return;
       }
     }
