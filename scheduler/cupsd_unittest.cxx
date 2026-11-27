@@ -957,3 +957,117 @@ TEST(Printers, DoNotDeleteWhileInUseByClient) {
   cupsdDeleteTemporaryPrinters(/*force=*/0);
   EXPECT_THAT(cupsdFindDest("test-printer"), testing::IsNull());
 }
+
+// Verify PPD parsing rejects disallowed printer/ and prefilter/ super-types in
+// *cupsFilter, *cupsFilter2, and *cupsPreFilter directives. See b/524111198.
+TEST(PpdFilters, RejectsDisallowedSuperTypes) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath ppd_path = temp_dir.GetPath().Append("test.ppd");
+
+  const std::vector<std::string> kDisallowedLines = {
+      "*cupsFilter: \"printer/victim 0 -\"",
+      "*cupsFilter: \"PRINTER/victim 0 -\"",
+      "*cupsFilter: \"prefilter/victim 0 -\"",
+      "*cupsFilter: \"  PreFilter/victim 0 -\"",
+      "*cupsFilter2: \"printer/victim application/pdf 0 -\"",
+      "*cupsFilter2: \"prefilter/victim application/pdf 0 -\"",
+      "*cupsFilter2: \"application/pdf printer/victim 0 -\"",
+      "*cupsFilter2: \"application/pdf prefilter/victim 0 -\"",
+      "*cupsPreFilter: \"printer/victim 0 -\"",
+      "*cupsPreFilter: \"prefilter/victim 0 -\"",
+      "*CUPSPREFILTER: \"printer/victim 0 -\"",
+  };
+
+  for (const std::string& line : kDisallowedLines) {
+    SCOPED_TRACE(line);
+    const std::string ppd_data = "*PPD-Adobe: \"4.3\"\n" + line + "\n";
+    ASSERT_TRUE(brillo::WriteStringToFile(ppd_path, ppd_data));
+    ppd_file_t* ppd =
+        _ppdOpenFile(ppd_path.value().c_str(), _PPD_LOCALIZATION_NONE);
+    EXPECT_EQ(ppd, nullptr);
+    EXPECT_EQ(ppdLastError(nullptr), PPD_BAD_VALUE);
+    if (ppd)
+      ppdClose(ppd);
+  }
+
+  const std::vector<std::string> kAllowedLines = {
+      "*cupsFilter: \"application/pdf 0 -\"",
+      "*cupsFilter: \"*/* 0 -\"",
+      "*cupsFilter2: \"application/pdf application/vnd.cups-pdf 0 -\"",
+      "*cupsPreFilter: \"application/pdf 0 -\"",
+  };
+
+  for (const std::string& line : kAllowedLines) {
+    SCOPED_TRACE(line);
+    const std::string ppd_data = "*PPD-Adobe: \"4.3\"\n" + line + "\n";
+    ASSERT_TRUE(brillo::WriteStringToFile(ppd_path, ppd_data));
+    ppd_file_t* ppd =
+        _ppdOpenFile(ppd_path.value().c_str(), _PPD_LOCALIZATION_NONE);
+    ASSERT_NE(ppd, nullptr);
+    ppdClose(ppd);
+  }
+}
+
+// Verify cross-printer MIME filters cannot be created via PPD directives or
+// wildcards targeting printer/ or prefilter/ super-types. See b/524111198.
+TEST(Printers, NoCrossPrinterMimeFilters) {
+  auto add_printer_with_ppd = [](const char* name,
+                                 const std::string& ppd_data) {
+    cupsd_printer_t* p = cupsdAddPrinter(name);
+    EXPECT_NE(p, nullptr);
+    if (!p)
+      return p;
+    p->temporary = true;
+    const base::FilePath ppd_path =
+        base::FilePath("conf/ppd").Append(name).AddExtension("ppd");
+    EXPECT_TRUE(brillo::WriteStringToFile(ppd_path, ppd_data));
+    cupsdSetPrinterAttrs(p);
+    return p;
+  };
+
+  cupsd_printer_t* victim = add_printer_with_ppd(
+      "victim",
+      "*PPD-Adobe: \"4.3\"\n"
+      "*cupsFilter: \"application/pdf 0 -\"\n"
+      "*cupsPreFilter: \"application/pdf 0 -\"\n");
+  ASSERT_NE(victim, nullptr);
+  ASSERT_NE(victim->filetype, nullptr);
+  ASSERT_NE(victim->prefiltertype, nullptr);
+
+  cupsd_printer_t* attacker = add_printer_with_ppd(
+      "attacker",
+      "*PPD-Adobe: \"4.3\"\n"
+      "*cupsFilter: \"application/pdf 100 -\"\n"
+      "*cupsFilter: \"printer/victim 0 -\"\n");
+  ASSERT_NE(attacker, nullptr);
+
+  cupsd_printer_t* wildcard = add_printer_with_ppd(
+      "wildcard",
+      "*PPD-Adobe: \"4.3\"\n"
+      "*cupsFilter: \"*/* 0 -\"\n");
+  ASSERT_NE(wildcard, nullptr);
+
+  EXPECT_EQ(
+      mimeFilterLookup(MimeDatabase, victim->filetype, attacker->filetype),
+      nullptr);
+  EXPECT_EQ(
+      mimeFilterLookup(MimeDatabase, victim->filetype, wildcard->filetype),
+      nullptr);
+  EXPECT_EQ(
+      mimeFilterLookup(MimeDatabase, victim->prefiltertype, wildcard->filetype),
+      nullptr);
+
+  cupsdDeletePrinter(victim, true);
+
+  mime_type_t* app_pdf = mimeType(MimeDatabase, "application", "pdf");
+  if (!app_pdf)
+    app_pdf = mimeAddType(MimeDatabase, "application", "pdf");
+  int cost = 0;
+  cups_array_t* chain =
+      mimeFilter2(MimeDatabase, app_pdf, 0, wildcard->filetype, &cost);
+  cupsArrayDelete(chain);
+
+  cupsdDeletePrinter(attacker, true);
+  cupsdDeletePrinter(wildcard, true);
+}

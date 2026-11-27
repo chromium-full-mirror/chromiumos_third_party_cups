@@ -936,6 +936,17 @@ _ppdOpen(
     }
     else if (!strcmp(keyword, "cupsFilter"))
     {
+      char srcsuper[16];		/* Source MIME super-type */
+
+      if (string && sscanf(string, " %15[^/ \t]/", srcsuper) == 1 &&
+          (!_cups_strcasecmp(srcsuper, "printer") ||
+           !_cups_strcasecmp(srcsuper, "prefilter")))
+      {
+        pg->ppd_status = PPD_BAD_VALUE;
+
+	goto error;
+      }
+
       if (ppd->num_filters == 0)
         filter = malloc(sizeof(char *));
       else
@@ -3481,6 +3492,25 @@ ppd_update_filters(ppd_file_t     *ppd,	/* I - PPD file */
   DEBUG_printf(("4ppd_update_filters(ppd=%p, cg=%p)", ppd, pg));
 
  /*
+  * Validate any cupsPreFilter lines...
+  */
+
+  for (attr = ppdFindAttr(ppd, "cupsPreFilter", NULL);
+       attr;
+       attr = ppdFindNextAttr(ppd, "cupsPreFilter", NULL))
+  {
+    if (attr->value && sscanf(attr->value, " %15[^/ \t]/", srcsuper) == 1 &&
+        (!_cups_strcasecmp(srcsuper, "printer") ||
+         !_cups_strcasecmp(srcsuper, "prefilter")))
+    {
+      DEBUG_puts("5ppd_update_filters: Bad cupsPreFilter line.");
+      pg->ppd_status = PPD_BAD_VALUE;
+
+      return (0);
+    }
+  }
+
+ /*
   * See if we have any cupsFilter2 lines...
   */
 
@@ -3507,8 +3537,13 @@ ppd_update_filters(ppd_file_t     *ppd,	/* I - PPD file */
 
     DEBUG_printf(("5ppd_update_filters: cupsFilter2=\"%s\"", attr->value));
 
-    if (sscanf(attr->value, "%15[^/]/%255s%*[ \t]%15[^/]/%255s%d%*[ \t]%1023[^\n]",
-	       srcsuper, srctype, dstsuper, dsttype, &cost, program) != 6)
+    if (!attr->value ||
+        sscanf(attr->value, " %15[^/]/%255s%*[ \t]%15[^/]/%255s%d%*[ \t]%1023[^\n]",
+	       srcsuper, srctype, dstsuper, dsttype, &cost, program) != 6 ||
+        !_cups_strcasecmp(srcsuper, "printer") ||
+        !_cups_strcasecmp(srcsuper, "prefilter") ||
+        !_cups_strcasecmp(dstsuper, "printer") ||
+        !_cups_strcasecmp(dstsuper, "prefilter"))
     {
       DEBUG_puts("5ppd_update_filters: Bad cupsFilter2 line.");
       pg->ppd_status = PPD_BAD_VALUE;

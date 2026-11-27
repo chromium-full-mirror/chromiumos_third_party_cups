@@ -3410,6 +3410,16 @@ add_printer_filter(
   if (sscanf(filter, "%15[^/]/%255s%*[ \t]%15[^/]/%255s%d%*[ \t]%1023[^\n]",
              super, type, dsuper, dtype, &cost, program) == 6)
   {
+    if (!_cups_strcasecmp(super, "printer") ||
+        !_cups_strcasecmp(super, "prefilter") ||
+        !_cups_strcasecmp(dsuper, "printer") ||
+        !_cups_strcasecmp(dsuper, "prefilter"))
+    {
+      cupsdLogMessage(CUPSD_LOG_ERROR, "%s: invalid filter string \"%s\"!",
+                      p->name, filter);
+      return;
+    }
+
     snprintf(dest, sizeof(dest), "%s/%s/%s", p->name, dsuper, dtype);
 
     if ((desttype = mimeType(MimeDatabase, "printer", dest)) == NULL)
@@ -3427,6 +3437,14 @@ add_printer_filter(
     if (sscanf(filter, "%15[^/]/%255s%d%*[ \t]%1023[^\n]", super, type, &cost,
                program) == 4)
     {
+      if (!_cups_strcasecmp(super, "printer") ||
+          !_cups_strcasecmp(super, "prefilter"))
+      {
+        cupsdLogMessage(CUPSD_LOG_ERROR, "%s: invalid filter string \"%s\"!",
+                        p->name, filter);
+        return;
+      }
+
       desttype = filtertype;
     }
     else
@@ -3489,8 +3507,9 @@ add_printer_filter(
   for (temptype = mimeFirstType(MimeDatabase);
        temptype;
        temptype = mimeNextType(MimeDatabase))
-    if (((super[0] == '*' && _cups_strcasecmp(temptype->super, "printer")) ||
-         !_cups_strcasecmp(temptype->super, super)) &&
+    if (_cups_strcasecmp(temptype->super, "printer") &&
+        _cups_strcasecmp(temptype->super, "prefilter") &&
+        (super[0] == '*' || !_cups_strcasecmp(temptype->super, super)) &&
         (type[0] == '*' || !_cups_strcasecmp(temptype->type, type)))
     {
       if (desttype != filtertype)
