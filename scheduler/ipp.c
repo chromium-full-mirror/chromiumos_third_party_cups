@@ -294,10 +294,19 @@ cupsdProcessIPPRequest(
         * Bad character set...
 	*/
 
-        cupsdLogMessage(CUPSD_LOG_ERROR, "Unsupported character set \"%s\"",
-	                charset->values[0].string.text);
-	cupsdAddEvent(CUPSD_EVENT_SERVER_AUDIT, NULL, NULL, "%04X %s Unsupported attributes-charset value \"%s\".", IPP_STATUS_ERROR_CHARSET, con->http->hostname, charset->values[0].string.text);
-	send_ipp_status(con, IPP_STATUS_ERROR_CHARSET, _("Unsupported character set \"%s\"."), charset->values[0].string.text);
+        cupsdLogClient(con, CUPSD_LOG_ERROR, "Unsupported \"attributes-charset\" value '%s'.", charset->values[0].string.text);
+	cupsdAddEvent(CUPSD_EVENT_SERVER_AUDIT, NULL, NULL, "%04X %s Unsupported \"attributes-charset\" value '%s'.", IPP_STATUS_ERROR_CHARSET, con->http->hostname, charset->values[0].string.text);
+	send_ipp_status(con, IPP_STATUS_ERROR_CHARSET, _("Unsupported \"attributes-charset\" value '%s'."), charset->values[0].string.text);
+      }
+      else if (language && !ippValidateAttribute(language))
+      {
+       /*
+        * Bad natural language...
+        */
+
+        cupsdLogClient(con, CUPSD_LOG_ERROR, "Bad \"attributes-natural-language\" value '%s'.", language->values[0].string.text);
+	cupsdAddEvent(CUPSD_EVENT_SERVER_AUDIT, NULL, NULL, "%04X %s Bad \"attributes-natural-language\" value '%s'.", IPP_STATUS_ERROR_BAD_REQUEST, con->http->hostname, language->values[0].string.text);
+	send_ipp_status(con, IPP_STATUS_ERROR_BAD_REQUEST, _("Bad \"attributes-natural-language\" value '%s'."), language->values[0].string.text);
       }
       else if (!charset || !language ||
 	       (!uri &&
@@ -315,24 +324,23 @@ cupsdProcessIPPRequest(
 
         if (!charset)
 	{
-	  cupsdLogMessage(CUPSD_LOG_ERROR, "Missing attributes-charset attribute.");
+	  cupsdLogMessage(CUPSD_LOG_ERROR, "Missing \"attributes-charset\" attribute.");
 
-	  cupsdAddEvent(CUPSD_EVENT_SERVER_AUDIT, NULL, NULL, "%04X %s Missing attributes-charset attribute.", IPP_STATUS_ERROR_BAD_REQUEST, con->http->hostname);
+	  cupsdAddEvent(CUPSD_EVENT_SERVER_AUDIT, NULL, NULL, "%04X %s Missing \"attributes-charset\" attribute.", IPP_STATUS_ERROR_BAD_REQUEST, con->http->hostname);
         }
 
         if (!language)
 	{
-	  cupsdLogMessage(CUPSD_LOG_ERROR,
-	                  "Missing attributes-natural-language attribute.");
+	  cupsdLogMessage(CUPSD_LOG_ERROR, "Missing \"attributes-natural-language\" attribute.");
 
-	  cupsdAddEvent(CUPSD_EVENT_SERVER_AUDIT, NULL, NULL, "%04X %s Missing attributes-natural-language attribute.", IPP_STATUS_ERROR_BAD_REQUEST, con->http->hostname);
+	  cupsdAddEvent(CUPSD_EVENT_SERVER_AUDIT, NULL, NULL, "%04X %s Missing \"attributes-natural-language\" attribute.", IPP_STATUS_ERROR_BAD_REQUEST, con->http->hostname);
         }
 
         if (!uri)
 	{
-	  cupsdLogMessage(CUPSD_LOG_ERROR, "Missing printer-uri, job-uri, or ppd-name attribute.");
+	  cupsdLogMessage(CUPSD_LOG_ERROR, "Missing \"printer-uri\", \"job-uri\", or \"ppd-name\" attribute.");
 
-	  cupsdAddEvent(CUPSD_EVENT_SERVER_AUDIT, NULL, NULL, "%04X %s Missing printer-uri, job-uri, or ppd-name attribute.", IPP_STATUS_ERROR_BAD_REQUEST, con->http->hostname);
+	  cupsdAddEvent(CUPSD_EVENT_SERVER_AUDIT, NULL, NULL, "%04X %s Missing \"printer-uri\", \"job-uri\", or \"ppd-name\" attribute.", IPP_STATUS_ERROR_BAD_REQUEST, con->http->hostname);
         }
 
 	cupsdLogMessage(CUPSD_LOG_DEBUG, "Request attributes follow...");
@@ -971,6 +979,7 @@ add_class(cupsd_client_t  *con,		/* I - Client connection */
     if (pclass->num_printers > 0)
     {
       free(pclass->printers);
+
       pclass->printers     = NULL;
       pclass->num_printers = 0;
     }
@@ -1168,6 +1177,7 @@ add_job(cupsd_client_t  *con,		/* I - Client connection */
     "date-time-at-completed",
     "date-time-at-creation",
     "date-time-at-processing",
+    "errors-count",
     "job-detailed-status-messages",
     "job-document-access-errors",
     "job-id",
@@ -1181,12 +1191,14 @@ add_job(cupsd_client_t  *con,		/* I - Client connection */
     "job-state-message",
     "job-state-reasons",
     "job-uri",
+    "job-uuid",
     "number-of-documents",
     "number-of-intervening-jobs",
     "output-device-assigned",
     "time-at-completed",
     "time-at-creation",
-    "time-at-processing"
+    "time-at-processing",
+    "warnings-count",
   };
 
 
@@ -2116,7 +2128,7 @@ add_job_subscriptions(
   {
     next = attr->next;
 
-    if (attr->group_tag == IPP_TAG_SUBSCRIPTION ||
+    if (!attr->name || attr->group_tag == IPP_TAG_SUBSCRIPTION ||
         attr->group_tag == IPP_TAG_ZERO)
     {
      /*
@@ -3682,6 +3694,7 @@ check_quotas(cupsd_client_t  *con,	/* I - Client connection */
   char		username[33],		/* Username */
 		*name;			/* Current user name */
   cupsd_quota_t	*q;			/* Quota data */
+  struct passwd	*pw;			/* User password data */
 #ifdef HAVE_MBR_UID_TO_UUID
  /*
   * Use Apple membership APIs which require that all names represent
@@ -3693,12 +3706,6 @@ check_quotas(cupsd_client_t  *con,	/* I - Client connection */
   uuid_t	grp_uuid;		/* UUID for ACL group name entry */
   int		mbr_err;		/* Error from membership function */
   int		is_member;		/* Is this user a member? */
-#else
- /*
-  * Use standard POSIX APIs for checking users and groups...
-  */
-
-  struct passwd	*pw;			/* User password data */
 #endif /* HAVE_MBR_UID_TO_UUID */
 
 
@@ -3711,7 +3718,7 @@ check_quotas(cupsd_client_t  *con,	/* I - Client connection */
 
   strlcpy(username, get_username(con), sizeof(username));
 
-  if ((name = strchr(username, '@')) != NULL)
+  if (StripUserDomain && (name = strchr(username, '@')) != NULL)
     *name = '\0';			/* Strip @REALM */
 
  /*
@@ -3755,6 +3762,22 @@ check_quotas(cupsd_client_t  *con,	/* I - Client connection */
 
   if (cupsArrayCount(p->users))
   {
+   /*
+    * Get UID and GID of requesting user...
+    */
+
+    if ((pw = getpwnam(username)) == NULL)
+    {
+     /*
+      * Unknown user...
+      */
+
+      cupsdLogClient(con, CUPSD_LOG_DEBUG2, "check_quotas: Lookup failed for user \"%s\".", username);
+      cupsdLogClient(con, CUPSD_LOG_INFO, "Denying user \"%s\" access to printer \"%s\" (unknown user).", username, p->name);
+      return (0);
+    }
+    endpwent();
+
 #ifdef HAVE_MBR_UID_TO_UUID
    /*
     * Get UUID for job requesting user...
@@ -3775,18 +3798,12 @@ check_quotas(cupsd_client_t  *con,	/* I - Client connection */
 		      username, p->name);
       return (0);
     }
-#else
-   /*
-    * Get UID and GID of requesting user...
-    */
-
-    pw = getpwnam(username);
-    endpwent();
 #endif /* HAVE_MBR_UID_TO_UUID */
 
     for (name = (char *)cupsArrayFirst(p->users);
          name;
 	 name = (char *)cupsArrayNext(p->users))
+    {
       if (name[0] == '@')
       {
        /*
@@ -3866,9 +3883,10 @@ check_quotas(cupsd_client_t  *con,	/* I - Client connection */
 	  break;
       }
 #else
-      else if (!_cups_strcasecmp(username, name))
+      else if (!strcmp(pw->pw_name, name))
 	break;
 #endif /* HAVE_MBR_UID_TO_UUID */
+    }
 
     if ((name != NULL) == p->deny_users)
     {
@@ -4489,7 +4507,7 @@ copy_model(cupsd_client_t *con,		/* I - Client connection */
 
   snprintf(buffer, sizeof(buffer), "%s/daemon/cups-driverd", ServerBin);
   snprintf(tempfile, sizeof(tempfile), "%s/%d.ppd", TempDir, con->number);
-  if ((tempfd = open(tempfile, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
+  if ((tempfd = open(tempfile, O_WRONLY | O_CREAT | O_TRUNC | O_EXCL | O_NOFOLLOW, 0600)) < 0)
     return (-1);
   if (cupsdOpenPipe(temppipe))
   {
@@ -5303,7 +5321,8 @@ create_local_bg_thread(
   * Try connecting to the printer...
   */
 
-  _cupsRWLockRead(&printer->lock);
+  _cupsRWLockWrite(&printer->lock);
+  printer->use ++;
   strlcpy(device_uri, printer->device_uri, sizeof(device_uri));
   _cupsRWUnlock(&printer->lock);
 
@@ -5319,6 +5338,7 @@ create_local_bg_thread(
 
       /* Force printer to timeout and be deleted */
       _cupsRWLockWrite(&printer->lock);
+      printer->use --;
       printer->state_time = 0;
       printer->temporary = 1;
       _cupsRWUnlock(&printer->lock);
@@ -5340,6 +5360,7 @@ create_local_bg_thread(
 
     /* Force printer to timeout and be deleted */
     _cupsRWLockWrite(&printer->lock);
+    printer->use --;
     printer->state_time = 0;
     printer->temporary = 1;
     _cupsRWUnlock(&printer->lock);
@@ -5359,6 +5380,7 @@ create_local_bg_thread(
 
     /* Force printer to timeout and be deleted */
     _cupsRWLockWrite(&printer->lock);
+    printer->use --;
     printer->state_time = 0;
     printer->temporary = 1;
     _cupsRWUnlock(&printer->lock);
@@ -5446,11 +5468,15 @@ create_local_bg_thread(
     }
   }
 
-  // Validate response from printer...
+ /*
+  * Validate response from printer...
+  */
+
   if (!ippValidateAttributes(response))
   {
     /* Force printer to timeout and be deleted */
     _cupsRWLockWrite(&printer->lock);
+    printer->use --;
     printer->state_time = 0;
     printer->temporary = 1;
     _cupsRWUnlock(&printer->lock);
@@ -5490,6 +5516,7 @@ create_local_bg_thread(
 
       /* Force printer to timeout and be deleted */
       _cupsRWLockWrite(&printer->lock);
+      printer->use --;
       printer->state_time = 0;
       printer->temporary = 1;
       _cupsRWUnlock(&printer->lock);
@@ -5516,6 +5543,7 @@ create_local_bg_thread(
 
       /* Force printer to timeout and be deleted */
       _cupsRWLockWrite(&printer->lock);
+      printer->use --;
       printer->state_time = 0;
       printer->temporary = 1;
       _cupsRWUnlock(&printer->lock);
@@ -5537,6 +5565,7 @@ create_local_bg_thread(
       _cupsRWLockWrite(&printer->lock);
 
       printer->config_time = time(NULL);
+      printer->use --;
 
       if (printer->temporary)
       {
@@ -5559,6 +5588,7 @@ create_local_bg_thread(
 
     /* Force printer to timeout and be deleted */
     _cupsRWLockWrite(&printer->lock);
+    printer->use --;
     printer->state_time = 0;
     printer->temporary = 1;
     _cupsRWUnlock(&printer->lock);
@@ -5615,7 +5645,8 @@ create_local_printer(
   char		name[128],		/* Sanitized printer name */
 		*nameptr,		/* Pointer into name */
 		uri[1024];		/* printer-uri-supported value */
-  const char	*ptr;			/* Pointer into attribute value */
+  const char	*ptr,			/* Pointer into attribute value */
+		*device_uri_ptr;	/* Pointer into device URI value */
   char		scheme[HTTP_MAX_URI],	/* Scheme portion of URI */
 		userpass[HTTP_MAX_URI],	/* Username portion of URI */
 		host[HTTP_MAX_URI],	/* Host portion of URI */
@@ -5685,11 +5716,11 @@ create_local_printer(
     return;
   }
 
-  ptr = ippGetString(device_uri, 0, NULL);
+  device_uri_ptr = ippGetString(device_uri, 0, NULL);
 
-  if (!ptr || !ptr[0] || (strncmp(ptr, "ipp://", 6) && strncmp(ptr, "ipps://", 7)))
+  if (!device_uri_ptr || !device_uri_ptr[0] || (strncmp(device_uri_ptr, "dnssd://", 8) && strncmp(device_uri_ptr, "ipp://", 6) &&  strncmp(device_uri_ptr, "ipps://", 7)))
   {
-    send_ipp_status(con, IPP_STATUS_ERROR_NOT_POSSIBLE, _("Bad device-uri \"%s\"."), ptr);
+    send_ipp_status(con, IPP_STATUS_ERROR_NOT_POSSIBLE, _("Bad device-uri \"%s\"."), device_uri_ptr);
 
     return;
   }
@@ -5711,7 +5742,11 @@ create_local_printer(
 
   for (printer = (cupsd_printer_t *)cupsArrayFirst(Printers); printer; printer = (cupsd_printer_t *)cupsArrayNext(Printers))
   {
-    if (printer->device_uri && !strcmp(ptr, printer->device_uri))
+   /*
+    * Check for a matching device URI...
+    */
+
+    if (printer->device_uri && !strcmp(device_uri_ptr, printer->device_uri))
     {
       printer->state_time = time(NULL);
       send_ipp_status(con, IPP_STATUS_OK, _("Printer \"%s\" already exists."), printer->name);
@@ -5905,7 +5940,7 @@ create_subscriptions(
   int			interval,	/* notify-time-interval */
 			lease;		/* notify-lease-duration */
   unsigned		mask;		/* notify-events */
-  ipp_attribute_t	*notify_events,/* notify-events(-default) */
+  ipp_attribute_t	*notify_events,	/* notify-events(-default) */
 			*notify_lease;	/* notify-lease-duration(-default) */
 
 
@@ -6015,19 +6050,16 @@ create_subscriptions(
 
     if (printer)
     {
-      notify_events = ippFindAttribute(printer->attrs, "notify-events-default",
-                                       IPP_TAG_KEYWORD);
-      notify_lease  = ippFindAttribute(printer->attrs,
-                                       "notify-lease-duration-default",
-                                       IPP_TAG_INTEGER);
+      // Get default events and lease duration for printer/class...
+      notify_events = ippFindAttribute(printer->attrs, "notify-events-default", IPP_TAG_KEYWORD);
 
-      if (notify_lease)
+      if ((notify_lease = ippFindAttribute(printer->attrs, "notify-lease-duration-default", IPP_TAG_INTEGER)) != NULL)
         lease = notify_lease->values[0].integer;
     }
     else
     {
+      // No defaults...
       notify_events = NULL;
-      notify_lease  = NULL;
     }
 
     while (attr && attr->group_tag != IPP_TAG_ZERO)
@@ -11654,7 +11686,7 @@ user_allowed(cupsd_printer_t *p,	/* I - Printer or class */
   if (!strcmp(username, "root"))
     return (1);
 
-  if (strchr(username, '@'))
+  if (StripUserDomain && strchr(username, '@'))
   {
    /*
     * Strip @REALM for username check...

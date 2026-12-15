@@ -70,6 +70,7 @@ typedef struct _cups_monitor_s		/**** Monitoring data ****/
 /*
  * Globals...
  */
+
 #if defined(HAVE_GSSAPI) && defined(HAVE_XPC)
 static pid_t		child_pid = 0;	/* Child process ID */
 #endif /* HAVE_GSSAPI && HAVE_XPC */
@@ -2405,7 +2406,9 @@ main(int  argc,				/* I - Number of command-line args */
     fputs("JOBSTATE: account-authorization-failed\n", stderr);
 
   // job_canceled can be -1 which should not be treated as CUPS_BACKEND_OK
-  if (job_canceled > 0)
+  if (ipp_status == IPP_STATUS_ERROR_DOCUMENT_FORMAT_ERROR || ipp_status == IPP_STATUS_ERROR_DOCUMENT_UNPRINTABLE)
+    return (CUPS_BACKEND_RETRY_CURRENT);
+  else if (job_canceled > 0)
     return (CUPS_BACKEND_OK);
 
   if (ipp_status == IPP_STATUS_ERROR_NOT_AUTHORIZED || ipp_status == IPP_STATUS_ERROR_FORBIDDEN || ipp_status == IPP_STATUS_ERROR_CUPS_AUTHENTICATION_CANCELED)
@@ -2440,13 +2443,6 @@ main(int  argc,				/* I - Number of command-line args */
 
     return (CUPS_BACKEND_CANCEL);
   }
-
-  if (ipp_status > IPP_STATUS_OK_CONFLICTING && ipp_status != IPP_STATUS_ERROR_JOB_CANCELED)
-  {
-    fprintf(stderr, "WARNING: Job will attempt retry (status: %d)", ipp_status);
-    return (CUPS_BACKEND_RETRY_CURRENT);
-  }
-
   return (CUPS_BACKEND_OK);
 }
 
@@ -3261,7 +3257,12 @@ quote_string(const char *s,		/* I - String */
         break;
     }
 
-    *qptr++ = *s++;
+    if ((*s & 255) < ' ' || *s == 127)
+      *qptr++ = ' ';
+    else
+      *qptr++ = *s;
+
+    s ++;
   }
 
   *qptr++ = '\"';
@@ -3370,7 +3371,7 @@ report_printer_state(ipp_t *ipp)	/* I - IPP response */
                               IPP_TAG_TEXT)) != NULL)
     report_attr(pam);
 
-  if ((pmja = ippFindAttribute(ipp, "printer-mandatory-job-attributes", IPP_TAG_KEYWORD)) != NULL)
+  if ((pmja = ippFindAttribute(ipp, "printer-mandatory-job-attributes", IPP_TAG_KEYWORD)) != NULL && ippValidateAttribute(pmja))
   {
     int	i,				/* Looping var */
 	count = ippGetCount(pmja);	/* Number of values */
@@ -3390,8 +3391,7 @@ report_printer_state(ipp_t *ipp)	/* I - IPP response */
     }
   }
 
-  if ((psm = ippFindAttribute(ipp, "printer-state-message",
-                              IPP_TAG_TEXT)) != NULL)
+  if ((psm = ippFindAttribute(ipp, "printer-state-message", IPP_TAG_TEXT)) != NULL && ippValidateAttribute(psm))
   {
     char	*ptr;			/* Pointer into message */
 
@@ -3425,11 +3425,8 @@ report_printer_state(ipp_t *ipp)	/* I - IPP response */
   * want to set...
   */
 
-  if ((reasons = ippFindAttribute(ipp, "printer-state-reasons",
-                                  IPP_TAG_KEYWORD)) == NULL)
-    return;
-
-  update_reasons(reasons, NULL);
+  if ((reasons = ippFindAttribute(ipp, "printer-state-reasons", IPP_TAG_KEYWORD)) != NULL && ippValidateAttribute(reasons))
+    update_reasons(reasons, NULL);
 
  /*
   * Relay the current marker-* attribute values...

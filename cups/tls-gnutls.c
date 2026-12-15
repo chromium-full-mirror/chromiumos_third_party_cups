@@ -1318,7 +1318,7 @@ _httpTLSStart(http_t *http)		/* I - Connection to server */
                     malloc(sizeof(gnutls_certificate_credentials_t));
   if (credentials == NULL)
   {
-    DEBUG_printf(("8_httpStartTLS: Unable to allocate credentials: %s",
+    DEBUG_printf(("8_httpTLSStart: Unable to allocate credentials: %s",
                   strerror(errno)));
     http->error  = errno;
     http->status = HTTP_STATUS_ERROR;
@@ -1525,7 +1525,23 @@ _httpTLSStart(http_t *http)		/* I - Connection to server */
   }
 
   if (!(tls_options & _HTTP_TLS_NO_SYSTEM))
-    strlcpy(priority_string, "@SYSTEM,", sizeof(priority_string));
+  {
+    // Named system priorities are not configured on every system; only use
+    // them when available so the options below are not discarded...
+#ifdef HAVE_GNUTLS_PRIORITY_SET_DIRECT
+    if (!gnutls_priority_set_direct(http->tls, "@SYSTEM", NULL))
+      strlcpy(priority_string, "@SYSTEM,", sizeof(priority_string));
+
+#else
+    gnutls_priority_t system_priority;	// System priority
+
+    if (!gnutls_priority_init(&system_priority, "@SYSTEM", NULL))
+    {
+      gnutls_priority_deinit(system_priority);
+      strlcpy(priority_string, "@SYSTEM,", sizeof(priority_string));
+    }
+#endif // HAVE_GNUTLS_PRIORITY_SET_DIRECT
+  }
 
   strlcat(priority_string, "NORMAL", sizeof(priority_string));
 
@@ -1612,7 +1628,7 @@ _httpTLSStart(http_t *http)		/* I - Connection to server */
 
   while ((status = gnutls_handshake(http->tls)) != GNUTLS_E_SUCCESS)
   {
-    DEBUG_printf(("5_httpStartTLS: gnutls_handshake returned %d (%s)",
+    DEBUG_printf(("5_httpTLSStart: gnutls_handshake returned %d (%s)",
                   status, gnutls_strerror(status)));
 
     if (gnutls_error_is_fatal(status))

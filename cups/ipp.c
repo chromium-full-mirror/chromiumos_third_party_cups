@@ -36,6 +36,7 @@ static ipp_attribute_t	*ipp_add_attr(ipp_t *ipp, const char *name,
 static void		ipp_free_values(ipp_attribute_t *attr, int element,
 			                int count);
 static char		*ipp_get_code(const char *locale, char *buffer, size_t bufsize) _CUPS_NONNULL(1,2);
+static int		ipp_is_valid_keyword(const char *name, const char *keyword);
 static char		*ipp_lang_code(const char *locale, char *buffer, size_t bufsize) _CUPS_NONNULL(1,2);
 static size_t		ipp_length(ipp_t *ipp, int collection);
 static ssize_t		ipp_read_file(int *fd, ipp_uchar_t *buffer, size_t length);
@@ -1159,6 +1160,10 @@ ippAddStringfv(ipp_t      *ipp,		/* I - IPP message */
 
   if (bytes >= max_bytes)
   {
+   /*
+    * Safely truncate the UTF-8 string...
+    */
+
     char	*bufmax,		/* Buffer at max_bytes */
 		*bufptr;		/* Pointer into buffer */
 
@@ -1173,7 +1178,8 @@ ippAddStringfv(ipp_t      *ipp,		/* I - IPP message */
           bufptr --;
       }
 
-      bufptr --;
+      if (bufptr > buffer)
+        bufptr --;
     }
 
     *bufptr = '\0';
@@ -3735,6 +3741,10 @@ ippSetStringfv(ipp_t           *ipp,	/* I  - IPP message */
 
   if (bytes >= max_bytes)
   {
+   /*
+    * Safely truncate the UTF-8 string...
+    */
+
     char	*bufmax,		/* Buffer at max_bytes */
 		*bufptr;		/* Pointer into buffer */
 
@@ -3749,7 +3759,8 @@ ippSetStringfv(ipp_t           *ipp,	/* I  - IPP message */
           bufptr --;
       }
 
-      bufptr --;
+      if (bufptr > buffer)
+        bufptr --;
     }
 
     *bufptr = '\0';
@@ -3990,7 +4001,11 @@ ippTimeToDate(time_t t)			/* I - Time in seconds */
   *    10       UTC minutes (0 to 59)
   */
 
-  gmtime_r(&t, &unixdate);
+  if (!gmtime_r(&t, &unixdate))
+  {
+    memset(&unixdate, 0, sizeof(unixdate));
+    unixdate.tm_mday = 1;
+  }
   unixdate.tm_year += 1900;
 
   date[0]  = (ipp_uchar_t)(unixdate.tm_year >> 8);
@@ -4047,21 +4062,8 @@ ippValidateAttribute(
   * Validate the attribute name.
   */
 
-  for (ptr = attr->name; *ptr; ptr ++)
-    if (!isalnum(*ptr & 255) && *ptr != '-' && *ptr != '.' && *ptr != '_')
-      break;
-
-  if (*ptr || ptr == attr->name)
-  {
-    ipp_set_error(IPP_STATUS_ERROR_BAD_REQUEST, _("\"%s\": Bad attribute name - invalid character (RFC 8011 section 5.1.4)."), attr->name);
+  if (!ipp_is_valid_keyword(/*name*/NULL, attr->name))
     return (0);
-  }
-
-  if ((ptr - attr->name) > 255)
-  {
-    ipp_set_error(IPP_STATUS_ERROR_BAD_REQUEST, _("\"%s\": Bad attribute name - bad length %d (RFC 8011 section 5.1.4)."), attr->name, (int)(ptr - attr->name));
-    return (0);
-  }
 
   switch (attr->value_tag)
   {
@@ -4336,24 +4338,8 @@ ippValidateAttribute(
     case IPP_TAG_KEYWORD :
         for (i = 0; i < attr->num_values; i ++)
 	{
-	  for (ptr = attr->values[i].string.text; *ptr; ptr ++)
-	  {
-	    if (!isalnum(*ptr & 255) && *ptr != '-' && *ptr != '.' &&
-	        *ptr != '_')
-	      break;
-	  }
-
-	  if (*ptr || ptr == attr->values[i].string.text)
-	  {
-	    ipp_set_error(IPP_STATUS_ERROR_BAD_REQUEST, _("\"%s\": Bad keyword value \"%s\" - invalid character (RFC 8011 section 5.1.4)."), attr->name, attr->values[i].string.text);
+	  if (!ipp_is_valid_keyword(attr->name, attr->values[i].string.text))
 	    return (0);
-	  }
-
-	  if ((ptr - attr->values[i].string.text) > (IPP_MAX_KEYWORD - 1))
-	  {
-	    ipp_set_error(IPP_STATUS_ERROR_BAD_REQUEST, _("\"%s\": Bad keyword value \"%s\" - bad length %d (RFC 8011 section 5.1.4)."), attr->name, attr->values[i].string.text, (int)(ptr - attr->values[i].string.text));
-	    return (0);
-	  }
 	}
         break;
 
@@ -5471,7 +5457,7 @@ ipp_add_attr(ipp_t      *ipp,		/* I - IPP message */
   * Range check input...
   */
 
-  if (!ipp || num_values < 0)
+  if (!ipp || num_values < 0 || (name && !ipp_is_valid_keyword(/*name*/NULL, name)))
     return (NULL);
 
  /*
@@ -5662,6 +5648,47 @@ ipp_get_code(const char *value,		/* I - Locale/charset string */
   */
 
   return (buffer);
+}
+
+
+/*
+ * 'ipp_is_valid_keyword()' - Determine whether a keyword string is valid.
+ */
+
+static int				/* O - 1 if valid, 0 if bad */
+ipp_is_valid_keyword(
+    const char *name,			/* I - Attribute name */
+    const char *keyword)		/* I - Keyword string */
+{
+  const char	*ptr;			/* Pointer into keyword */
+
+
+  for (ptr = keyword; *ptr; ptr ++)
+  {
+    if (!isalnum(*ptr & 255) && *ptr != '-' && *ptr != '.' && *ptr != '_')
+      break;
+  }
+
+  if (*ptr || ptr == keyword)
+  {
+    if (name)
+      ipp_set_error(IPP_STATUS_ERROR_BAD_REQUEST, _("\"%s\": Bad keyword value \"%s\" - invalid character (RFC 8011 section 5.1.4)."), name, keyword);
+    else
+      ipp_set_error(IPP_STATUS_ERROR_BAD_REQUEST, _("\"%s\": Bad attribute name - invalid character (RFC 8011 section 5.1.4)."), keyword);
+
+    return (0);
+  }
+  else if ((ptr - keyword) > 255)
+  {
+    if (name)
+      ipp_set_error(IPP_STATUS_ERROR_BAD_REQUEST, _("\"%s\": Bad keyword value \"%s\" - bad length %d (RFC 8011 section 5.1.4)."), name, keyword, (int)(ptr - keyword));
+    else
+      ipp_set_error(IPP_STATUS_ERROR_BAD_REQUEST, _("\"%s\": Bad attribute name - bad length %d (RFC 8011 section 5.1.4)."), keyword, (int)(ptr - keyword));
+
+    return (0);
+  }
+
+  return (1);
 }
 
 
@@ -6115,7 +6142,7 @@ ipp_read_io(void       *src,		/* I - Data source */
 
           n = (buffer[0] << 8) | buffer[1];
 
-          if (n >= IPP_BUF_SIZE)
+	  if (n >= IPP_BUF_SIZE)
 	  {
 	    _cupsSetError(IPP_STATUS_ERROR_INTERNAL, _("IPP name larger than 32767 bytes."), 1);
 	    DEBUG_printf(("1ipp_read_io: bad name length %d.", n));
@@ -6286,6 +6313,9 @@ ipp_read_io(void       *src,		/* I - Data source */
 	    }
 
 	    buffer[n] = '\0';
+
+	    if (!ipp_is_valid_keyword(/*name*/NULL, (char *)buffer))
+	      goto rollback;
 
             if (ipp->current)
 	      ipp->prev = ipp->current;
@@ -6613,6 +6643,10 @@ ipp_read_io(void       *src,		/* I - Data source */
 		}
 
 		buffer[n] = '\0';
+
+		if (!ipp_is_valid_keyword(/*name*/NULL, (char *)buffer))
+		  goto rollback;
+
 		attr->name = _cupsStrAlloc((char *)buffer);
 
                /*

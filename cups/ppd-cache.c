@@ -2286,11 +2286,24 @@ _ppdCacheDestroy(_ppd_cache_t *pc)	/* I - PPD cache and mapping data */
   free(pc->charge_info_uri);
   free(pc->password);
 
+  free(pc->sides_option);
+  free(pc->sides_1sided);
+  free(pc->sides_2sided_long);
+  free(pc->sides_2sided_short);
+
   cupsArrayDelete(pc->mandatory);
 
   cupsArrayDelete(pc->support_files);
 
   cupsArrayDelete(pc->strings);
+
+  cupsArrayDelete(pc->templates);
+
+  for (i = _PWG_PRINT_COLOR_MODE_MONOCHROME;
+       i < _PWG_PRINT_COLOR_MODE_MAX; i ++)
+    for (int j = _PWG_PRINT_QUALITY_DRAFT; j < _PWG_PRINT_QUALITY_MAX; j ++)
+      if (pc->num_presets[i][j])
+	cupsFreeOptions(pc->num_presets[i][j], pc->presets[i][j]);
 
   free(pc);
 }
@@ -5313,7 +5326,7 @@ _ppdCreateFromIPP2(
 	  else if (keyword && !strcmp(keyword, "two-sided-short-edge"))
 	    cupsFilePuts(fp, "*Duplex DuplexTumble\n");
         }
-        else
+        else if (ippValidateAttribute(member) && (ippGetValueTag(member) == IPP_TAG_BOOLEAN || ippGetValueTag(member) == IPP_TAG_INTEGER || ippGetValueTag(member) == IPP_TAG_KEYWORD))
         {
          /*
           * Add attribute name and value as-is...
@@ -6006,7 +6019,7 @@ ppd_put_string(cups_file_t  *fp,	/* I - PPD file */
 
   // Add the first line of localized text...
   cupsFilePrintf(fp, "*%s.%s %s/", lang->language, ppd_option, ppd_choice);
-  while (*text && *text != '\n')
+  while (*text && (*text & 255) >= ' ')
   {
     // Escape ":" and "<"...
     if (*text == ':' || *text == '<')

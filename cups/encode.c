@@ -689,7 +689,7 @@ _cupsEncodeOption(
 	  }
 
 	  ippSetCollection(ipp, &attr, i, collection);
-	  cupsEncodeOptions2(collection, num_cols, cols, group_tag);
+	  encode_options(collection, num_cols, cols, group_tag, depth + 1);
 	  cupsFreeOptions(num_cols, cols);
 	  ippDelete(collection);
 	  break;

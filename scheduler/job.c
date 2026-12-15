@@ -327,12 +327,24 @@ cupsdCheckJobs(void)
       * Check whether the printer is still holding new jobs...
       */
 
-      printer = cupsdFindDest(job->dest);
+      if ((printer = cupsdFindDest(job->dest)) == NULL)
+      {
+       /*
+        * Whoa, the printer and/or class for this destination went away;
+	* cancel the job...
+	*/
 
-      if (printer->holding_new_jobs)
+        cupsdSetJobState(job, IPP_JSTATE_ABORTED, CUPSD_JOB_PURGE, "Job aborted because the destination printer/class has gone away.");
         continue;
-
-      ippSetString(job->attrs, &job->reasons, 0, "none");
+      }
+      else if (printer->holding_new_jobs)
+      {
+        continue;
+      }
+      else
+      {
+        ippSetString(job->attrs, &job->reasons, 0, "none");
+      }
     }
 
    /*
@@ -788,8 +800,6 @@ cupsdContinueJob(cupsd_job_t *job)	/* I - Job */
     {
       cupsdLogJob(job, CUPSD_LOG_DEBUG,
 		  "Unable to add decompression filter - %s", strerror(errno));
-
-      cupsArrayDelete(filters);
 
       abort_message = "Stopping job because the scheduler ran out of memory.";
 
@@ -1810,8 +1820,7 @@ cupsdLoadJob(cupsd_job_t *job)		/* I - Job */
     goto error;
   }
 
-  if ((job->state = ippFindAttribute(job->attrs, "job-state",
-                                     IPP_TAG_ENUM)) == NULL)
+  if ((job->state = ippFindAttribute(job->attrs, "job-state", IPP_TAG_ENUM)) == NULL || job->state->values[0].integer < IPP_JSTATE_PENDING || job->state->values[0].integer > IPP_JSTATE_COMPLETED)
   {
     cupsdLogJob(job, CUPSD_LOG_ERROR,
 		"Missing or bad job-state attribute in control file.");
@@ -4023,12 +4032,37 @@ get_options(cupsd_job_t *job,		/* I - Job */
     ipp_t *ipp = ippGetCollection(attr, 0);	// Collection value
     const char *destination_uri = ippGetString(ippFindAttribute(ipp, "destination-uri", IPP_TAG_URI), 0, NULL);
     const char *pre_dial_string = ippGetString(ippFindAttribute(ipp, "pre-dial-string", IPP_TAG_TEXT), 0, NULL);
+    char buffer[256], *bufptr;		// Sanitized value
 
     if (destination_uri && !strncmp(destination_uri, "tel:", 4))
-      num_pwgppds = cupsAddOption("phone", destination_uri + 4, num_pwgppds, &pwgppds);
+    {
+      for (destination_uri += 4, bufptr = buffer; *destination_uri && bufptr < (buffer + sizeof(buffer) - 1); destination_uri ++)
+      {
+        if ((*destination_uri & 255) < ' ' || *destination_uri == 127)
+          *bufptr++ = ' ';
+	else
+	  *bufptr++ = *destination_uri;
+      }
+
+      *bufptr = '\0';
+
+      num_pwgppds = cupsAddOption("phone", buffer, num_pwgppds, &pwgppds);
+    }
 
     if (pre_dial_string)
-      num_pwgppds = cupsAddOption("faxPrefix", pre_dial_string, num_pwgppds, &pwgppds);
+    {
+      for (bufptr = buffer; *pre_dial_string && bufptr < (buffer + sizeof(buffer) - 1); pre_dial_string ++)
+      {
+        if ((*pre_dial_string & 255) < ' ' || *pre_dial_string == 127)
+          *bufptr++ = ' ';
+	else
+	  *bufptr++ = *pre_dial_string;
+      }
+
+      *bufptr = '\0';
+
+      num_pwgppds = cupsAddOption("faxPrefix", buffer, num_pwgppds, &pwgppds);
+    }
   }
 
  /*
@@ -4138,8 +4172,11 @@ get_options(cupsd_job_t *job,		/* I - Job */
           !strcmp(attr->name, "job-k-octets") ||
           !strcmp(attr->name, "job-media-sheets") ||
           !strcmp(attr->name, "job-media-sheets-completed") ||
+          !strcmp(attr->name, "job-originating-user-name") ||
+          !strcmp(attr->name, "job-originating-user-uri") ||
           !strcmp(attr->name, "job-state") ||
-          !strcmp(attr->name, "job-state-reasons"))
+          !strcmp(attr->name, "job-state-reasons") ||
+	  !strcmp(attr->name, "job-uuid"))
 	continue;
 
       if (!strncmp(attr->name, "job-", 4) &&
@@ -4151,7 +4188,6 @@ get_options(cupsd_job_t *job,		/* I - Job */
           strcmp(attr->name, "job-originating-host-name") &&
           strcmp(attr->name, "job-password") &&
           strcmp(attr->name, "job-password-encryption") &&
-          strcmp(attr->name, "job-uuid") &&
           !(job->printer->type & CUPS_PRINTER_REMOTE))
 	continue;
 
@@ -4284,10 +4320,19 @@ get_options(cupsd_job_t *job,		/* I - Job */
 
 	        if (isspace(*valptr & 255))
 	        {
+	         /*
+	          * Escape whitespace...
+	          */
+
+	          *optptr++ = '\\';
 	          *optptr++ = ' ';
 	        }
 	        else if ((*valptr & 255) >= ' ' && *valptr != 0x7f)
 	        {
+	         /*
+	          * Escape other special characters as needed...
+	          */
+
 	          if (strchr("\\\'\"", *valptr))
 		    *optptr++ = '\\';
 		  *optptr++ = *valptr;
@@ -5606,7 +5651,7 @@ update_job(cupsd_job_t *job)		/* I - Job to check */
       keywords     = NULL;
       num_keywords = cupsParseOptions(message, 0, &keywords);
 
-      for (i = 0, keyword = keywords; i < num_keywords; i ++)
+      for (i = 0, keyword = keywords; i < num_keywords; i ++, keyword ++)
       {
        /*
         * Filter out "special" PPD keywords...
