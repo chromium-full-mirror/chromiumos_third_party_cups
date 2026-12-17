@@ -44,6 +44,10 @@ cupsGetFd(http_t     *http,		/* I - Connection to server or @code CUPS_HTTP_DEFA
 					/* If-Modified-Since header */
   int		new_auth = 0;		/* Using new auth information? */
   int		digest;			/* Are we using Digest authentication? */
+  size_t	total = 0;		/* Total bytes read */
+  const size_t max_size = 64 * 1024 * 1024;
+					/* 64 MiB maximum download size */
+  int		too_large = 0;		/* Response exceeds max_size? */
 
 
  /*
@@ -188,13 +192,50 @@ cupsGetFd(http_t     *http,		/* I - Connection to server or @code CUPS_HTTP_DEFA
   {
    /*
     * Yes, copy the file...
+    *
+    * Reject responses with an explicit Content-Length above max_size up front.
+    * httpGetLength2() sets data_remaining to INT_MAX when Content-Length is
+    * omitted (close-delimited HTTP/1.0), so require the header to be present.
     */
 
-    while ((bytes = httpRead2(http, buffer, sizeof(buffer))) > 0) {
-      if (_cupsWriteWrapper(fd, buffer, (size_t)bytes) < 0) {
-        status = HTTP_STATUS_ERROR;
-        break;
+    if (http->data_encoding == HTTP_ENCODING_LENGTH &&
+        httpGetField(http, HTTP_FIELD_CONTENT_LENGTH)[0] &&
+        http->data_remaining > (off_t)max_size)
+    {
+      too_large = 1;
+    }
+    else
+    {
+      while ((bytes = httpRead2(http, buffer, sizeof(buffer))) > 0) {
+        if ((size_t)bytes > max_size - total) {
+          too_large = 1;
+          break;
+        }
+        total += (size_t)bytes;
+
+        if (_cupsWriteWrapper(fd, buffer, (size_t)bytes) < 0) {
+          status = HTTP_STATUS_ERROR;
+          break;
+        }
       }
+    }
+
+    if (too_large) {
+     /*
+      * Tear down the connection immediately instead of calling httpFlush(),
+      * which would loop indefinitely draining an unbounded stream.
+      */
+
+      _httpContentCodingFinish(http);
+      http->state           = HTTP_STATE_WAITING;
+      http->data_encoding   = HTTP_ENCODING_FIELDS;
+      http->data_remaining  = 0;
+      http->_data_remaining = 0;
+      http->used            = 0;
+      http->status          = HTTP_STATUS_ERROR;
+      _httpDisconnect(http);
+      http->error           = EFBIG;
+      status                = HTTP_STATUS_ERROR;
     }
   }
   else

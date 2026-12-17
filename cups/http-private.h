@@ -330,6 +330,7 @@ extern const char *_cups_hstrerror(int error);
  */
 
 extern void		_httpAddrSetPort(http_addr_t *addr, int port) _CUPS_PRIVATE;
+extern void		_httpContentCodingFinish(http_t *http) _CUPS_PRIVATE;
 extern http_tls_credentials_t
 			_httpCreateCredentials(cups_array_t *credentials) _CUPS_PRIVATE;
 extern char		*_httpDecodeURI(char *dst, const char *src,

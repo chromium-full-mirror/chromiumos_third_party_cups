@@ -532,6 +532,22 @@ httpDelete(http_t     *http,		/* I - HTTP connection */
 
 
 /*
+ * '_httpContentCodingFinish()' - Clean up any active content encoding state.
+ */
+
+void
+_httpContentCodingFinish(http_t *http)	/* I - HTTP connection */
+{
+#ifdef HAVE_LIBZ
+  if (http && http->coding)
+    http_content_coding_finish(http);
+#else
+  (void)http;
+#endif /* HAVE_LIBZ */
+}
+
+
+/*
  * '_httpDisconnect()' - Disconnect a HTTP connection.
  */
 
